@@ -463,19 +463,49 @@ final class EmulatorManager: ObservableObject {
         createCancellationFlag?.cancel()
     }
 
-    func launch(_ emulator: EmulatorInstance) async {
+    func launch(_ emulator: EmulatorInstance, coldBoot: Bool = false) async {
         guard !isBusy else { return }
         guard !deletingEmulatorNames.contains(emulator.name) else { return }
         isBusy = true
         defer { isBusy = false }
 
         do {
-            try launchEmulator(named: emulator.name)
+            try launchEmulator(named: emulator.name, coldBoot: coldBoot)
             runningEmulatorNames.insert(emulator.name)
-            statusMessage = "Launched \(emulator.name)."
+            statusMessage = coldBoot ? "Cold booted \(emulator.name)." : "Launched \(emulator.name)."
         } catch {
             statusMessage = "Launch failed: \(error.localizedDescription)"
         }
+    }
+
+    func deleteSavedState(_ emulator: EmulatorInstance) async {
+        guard !isBusy else { return }
+        guard !deletingEmulatorNames.contains(emulator.name) else { return }
+        guard !isRunning(emulator) else {
+            statusMessage = "Stop \(emulator.name) before deleting its saved state."
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+
+        do {
+            try requireAvailableAVDStorage()
+            let snapshotURL = savedStateURL(for: emulator.name)
+            guard fileManager.fileExists(atPath: snapshotURL.path) else {
+                statusMessage = "\(emulator.name) has no saved state."
+                return
+            }
+            try fileManager.removeItem(at: snapshotURL)
+            statusMessage = "Deleted saved state of \(emulator.name)."
+        } catch {
+            statusMessage = "Delete saved state failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func savedStateURL(for avdName: String) -> URL {
+        avdDirectoryURL(for: avdName)
+            .appendingPathComponent("snapshots")
+            .appendingPathComponent("default_boot")
     }
 
     func stop(_ emulator: EmulatorInstance) async {
@@ -915,11 +945,15 @@ final class EmulatorManager: ObservableObject {
         }
     }
 
-    private func launchEmulator(named avdName: String) throws {
+    private func launchEmulator(named avdName: String, coldBoot: Bool) throws {
         try requireAvailableAVDStorage()
         let toolchain = try requireToolchain(for: "Launching an emulator")
         let emulatorBinary = toolchain.emulator
         var arguments = ["-avd", avdName]
+
+        if coldBoot {
+            arguments.append("-no-snapshot-load")
+        }
 
         if let launchSkin = launchSkinConfiguration(forAVDNamed: avdName, sdkRootPath: toolchain.sdkPath) {
             arguments.append(contentsOf: ["-skindir", launchSkin.directoryPath, "-skin", launchSkin.skinName])
